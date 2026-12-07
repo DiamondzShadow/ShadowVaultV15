@@ -39,7 +39,7 @@ const fs = require("fs");
 const path = require("path");
 
 // Load .env from the project root so PM2 cron_restart + manual runs both
-// pick up DEPLOYER_KEY / ARB_RPC / ZERO_X_KEY without extra wiring.
+// pick up KEEPER_KEY / ARB_RPC / ZERO_X_KEY without extra wiring.
 try { require("dotenv").config({ path: path.join(__dirname, "..", ".env") }); } catch (_) {}
 
 // ─────────── Config ───────────
@@ -47,13 +47,15 @@ try { require("dotenv").config({ path: path.join(__dirname, "..", ".env") }); } 
 // KEEPER_RPC picks the chain's RPC; DEPLOYED_PATH picks the pool config.
 const ARB_RPC = process.env.ARB_RPC || "https://arb1.arbitrum.io/rpc";
 const RPC_URL = process.env.KEEPER_RPC || ARB_RPC;
-// KEEPER_KEY_VAR names the env var holding the signer key, so a chain whose
-// KEEPER_ROLE sits on a different wallet (Polygon: the deployer) can select it
-// without copying the key into the pm2 environment. Default: KEEPER_KEY, else
-// DEPLOYER_KEY so the first live run works against the current .env.
-const KEEPER_KEY = process.env.KEEPER_KEY_VAR
-  ? process.env[process.env.KEEPER_KEY_VAR]
-  : (process.env.KEEPER_KEY || process.env.DEPLOYER_KEY);
+// KEEPER_KEY_VAR names the env var holding the signer key (default KEEPER_KEY), so a chain whose KEEPER_ROLE sits
+// on a different keeper wallet can select it without copying the key into the pm2 environment.
+// 12-07: the deployer key is never used. There is no fallback to DEPLOYER_KEY any more, and a signer that turns out
+// to be the deployer (e.g. KEEPER_KEY_VAR=DEPLOYER_KEY, which Polygon used while its pools gave KEEPER_ROLE to the
+// deployer) is refused before any network call. Polygon pools need KEEPER_ROLE granted to a keeper key before this
+// runs there again.
+const DEPLOYER_ADDRESS = "0xc5d133296e17ba25df0409a6c31607bf3b78e3e3";
+const KEEPER_KEY_NAME = process.env.KEEPER_KEY_VAR || "KEEPER_KEY";
+const KEEPER_KEY = process.env[KEEPER_KEY_NAME];
 /// Skip harvestYield when the adapter's simulated profit is below this (USDC,
 /// 6 decimals). harvestYield is a silent no-op on zero profit but still costs
 /// gas — on Polygon (~275 gwei) that's ~0.5 POL/day across four pools.
@@ -300,7 +302,11 @@ async function usdcToTokenAmount(provider, tokenConfig, usdcAmount) {
 // ─────────── Main entry ───────────
 async function main() {
   if (!KEEPER_KEY) {
-    console.error("KEEPER_KEY env var not set");
+    console.error(`${KEEPER_KEY_NAME} env var not set`);
+    process.exit(1);
+  }
+  if (new ethers.Wallet(KEEPER_KEY).address.toLowerCase() === DEPLOYER_ADDRESS) {
+    console.error(`refusing to run: ${KEEPER_KEY_NAME} is the deployer key; the keeper must sign with its own key`);
     process.exit(1);
   }
 
